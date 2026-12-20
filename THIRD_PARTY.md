@@ -1,0 +1,1 @@
+FFmpeg 7.1 executable from imageio/imageio-binaries. Source and licenses: https://github.com/imageio/imageio-binaries/tree/master/ffmpeg ; https://ffmpeg.org/legal.html . Rust crate licenses are retained in Cargo registry. Brand artwork has not been copied.
