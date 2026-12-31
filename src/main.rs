@@ -1151,7 +1151,24 @@ mod settings {
             };
             format!("{name} {id}.{ext}")
         }
+        /// A user-selected region is a pixel rectangle, independent of the full-screen preset.
+        pub fn selection_size(&self) -> Option<[i32; 2]> {
+            match self.mode {
+                0 if self.follows() => Some(self.follow_size),
+                0 => Some([self.rect[2], self.rect[3]]),
+                2 => self.window_crop.map(|[_, _, w, h]| [w, h]),
+                _ => None,
+            }
+        }
+
+        pub fn exact_odd_size(&self) -> bool {
+            self.selection_size().is_some_and(|[w, h]| w % 2 != 0 || h % 2 != 0)
+        }
+
         pub fn video_size(&self) -> String {
+            if let Some([w, h]) = self.selection_size() {
+                return format!("{w} × {h}");
+            }
             match self.size.as_str() {
                 "适合宽度" => format!("宽 {} px", self.custom[0]),
                 "适合高度" => format!("高 {} px", self.custom[1]),
@@ -2049,9 +2066,10 @@ mod liveview {
         egui::Rect::from_min_size(egui::pos2(x, y), size)
     }
     fn video_width(s: &Settings) -> f32 {
+        if let Some([w, _]) = s.selection_size() {
+            return w.max(2) as f32;
+        }
         let [_, _, w, h] = match s.mode {
-            0 if s.follows() => [0, 0, s.follow_size[0], s.follow_size[1]],
-            0 => s.rect,
             1 => desktop::screen(&s.monitor).unwrap_or_default(),
             2 => s
                 .window_id
@@ -2318,7 +2336,7 @@ mod media {
                 Self::Cpu => "x264",
             }
         }
-        pub fn apply(self, c: &mut Command, quality: u32) {
+        pub fn apply(self, c: &mut Command, quality: u32, exact_odd: bool) {
             let qp = (51 - quality * 45 / 100).to_string();
             match self {
                 Self::Amd => c.args([
@@ -2376,7 +2394,11 @@ mod media {
                 "-g",
                 "150",
                 "-pix_fmt",
-                if self == Self::Cpu { "yuv420p" } else { "nv12" },
+                match self {
+                    Self::Cpu if exact_odd => "yuv444p",
+                    Self::Cpu => "yuv420p",
+                    _ => "nv12",
+                },
             ]);
         }
         pub fn detect() -> Self {
@@ -2394,7 +2416,7 @@ mod media {
                         "-frames:v",
                         "2",
                     ]);
-                    encoder.apply(&mut probe, 80);
+                    encoder.apply(&mut probe, 80, false);
                     if run(probe.args(["-f", "null", "-"])).is_ok() {
                         return encoder;
                     }
@@ -2631,7 +2653,40 @@ mod media {
             .unwrap_or("未收到视频帧")
             .to_string()
     }
+    #[test]
+    fn encode_selected_pixels_without_resampling() {
+        let bin = Path::new(env!("CARGO_MANIFEST_DIR")).join("bin/ffmpeg.exe");
+        let dir = std::env::temp_dir().join(format!("ScreenStudio-test-{}", stamp()));
+        fs::create_dir_all(&dir).unwrap();
+        for (w, h) in [(1919, 110), (1917, 122), (121, 1917), (1280, 720)] {
+            let s = Settings {
+                mode: 0, rect: [0, 0, w, h], following: false, size: "1080p".into(),
+                live_preview: true, pip: false, logo: false, caption_on: false, ..Settings::default()
+            };
+            let path = dir.join(format!("{w}x{h}.mp4"));
+            let mut c = Command::new(&bin);
+            c.args(["-v", "error", "-f", "lavfi", "-i",
+                    &format!("testsrc=size={w}x{h}:rate=30:duration=0.5,format=bgra")]);
+            effects::configure(&mut c, &s, &dir, &scale(&s), false).unwrap();
+            Encoder::Cpu.apply(&mut c, 80, s.exact_odd_size());
+            c.arg(&path).args(["-map", "[preview]"]);
+            liveview::output(&mut c);
+            let output = c.output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            assert!(!output.stdout.is_empty());
+            let checked = Command::new(&bin).args(["-hide_banner", "-i"]).arg(&path)
+                .args(["-f", "null", "-"]).output().unwrap();
+            let log = String::from_utf8_lossy(&checked.stderr);
+            assert!(checked.status.success() && log.lines().any(|l| l.contains("Video: h264") && l.contains(&format!("{w}x{h} "))), "{log}");
+            fs::remove_file(path).unwrap();
+        }
+        fs::remove_dir(dir).unwrap();
+    }
+
     fn scale(s: &Settings) -> String {
+        if s.selection_size().is_some() {
+            return "setsar=1".into();
+        }
         let [w, h] = s.custom.map(|n| n.clamp(2, 8192) / 2 * 2);
         match s.size.as_str() {
             "适合高度"=>return format!("scale=-2:{h}:flags=fast_bilinear"),
@@ -2663,7 +2718,9 @@ mod media {
             } else {
                 Source::select(s)
             };
+            // 4:2:0 requires even dimensions. x264 4:4:4 retains the last row and column.
             let encoder = match s.encoder {
+                _ if s.exact_odd_size() => Encoder::Cpu,
                 1 => Encoder::Cpu,
                 2 => Encoder::Amd,
                 3 => Encoder::Nvidia,
@@ -2737,7 +2794,7 @@ mod media {
             }
             effects::configure(&mut c, s, dir, &scale(s), source == Source::Pattern)?;
             c.args(["-an", "-r", &s.fps.to_string(), "-fps_mode", "cfr"]);
-            encoder.apply(&mut c, s.quality);
+            encoder.apply(&mut c, s.quality, s.exact_odd_size());
             c.args([
                 "-movflags",
                 "+frag_keyframe+empty_moov+default_base_moof",
@@ -3017,7 +3074,7 @@ mod media {
             c.args(["-map", "0:v:0"]);
             if dir.join("clicks.ass").is_file() {
                 c.args(["-vf", "ass=clicks.ass"]);
-                encoder.apply(&mut c, s.quality);
+                encoder.apply(&mut c, s.quality, s.exact_odd_size());
             } else {
                 c.args(["-c:v", "copy"]);
             }
@@ -10420,6 +10477,11 @@ impl App {
             }
         });
         form(ui, "视频尺寸", |ui| {
+            if self.s.selection_size().is_some() {
+                ui.label(format!("原始选区  {} px", self.s.video_size()))
+                    .on_hover_text("选区按原始像素录制。奇数尺寸使用 CPU 编码，完整保留边缘。");
+                return;
+            }
             egui::ComboBox::from_id_salt("size")
                 .width(150.)
                 .selected_text(ui_copy(&self.s.size))
@@ -12674,6 +12736,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selection_size_ignores_resolution_presets() {
+        for (w, h, odd) in [(1919, 110, true), (1917, 122, true), (102, 1919, true), (1280, 720, false)] {
+            let mut s = Settings { mode: 0, rect: [0, 0, w, h], following: false, size: "1080p".into(), ..Settings::default() };
+            assert_eq!(s.selection_size(), Some([w, h]));
+            assert_eq!(s.exact_odd_size(), odd);
+            assert_eq!(s.video_size(), format!("{w} × {h}"));
+            s.mode = 1;
+            assert_eq!(s.selection_size(), None);
+            s.mode = 2;
+            s.window_crop = Some([5, 9, w, h]);
+            assert_eq!(s.selection_size(), Some([w, h]));
+        }
+    }
 
     #[test]
     fn meter_reacts_to_quiet_speech_and_falls_back_to_silence() {

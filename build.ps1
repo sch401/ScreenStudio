@@ -27,8 +27,8 @@ fn main() -> std::io::Result<()> {
 $rcText = @'
 101 ICON "studio.ico"
 1 VERSIONINFO
-FILEVERSION 0,1,0,0
-PRODUCTVERSION 0,1,0,0
+FILEVERSION 0,1,1,0
+PRODUCTVERSION 0,1,1,0
 FILETYPE 1
 FILEOS 0x40004
 BEGIN
@@ -37,9 +37,9 @@ BEGIN
   BLOCK "040904B0"
   BEGIN
    VALUE "FileDescription", "Screen Studio"
-   VALUE "FileVersion", "0.1.0"
+   VALUE "FileVersion", "0.1.1"
    VALUE "ProductName", "Screen Studio"
-   VALUE "ProductVersion", "0.1.0"
+   VALUE "ProductVersion", "0.1.1"
    VALUE "OriginalFilename", "ScreenStudio.exe"
   END
  END

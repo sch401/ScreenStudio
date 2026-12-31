@@ -4,6 +4,8 @@ Windows x64 单文件录屏工具，使用 Rust、egui、WASAPI 和 FFmpeg。
 
 支持全屏、多显示器、框选、窗口、追随鼠标、摄像头和仅音频模式。首页可实时预览当前画面和两路声音电平。默认输出目录为 Windows 文档下的 `ScreenStudio`。
 
+框选、追随鼠标及窗口内裁剪按选区原始像素录制，不受全屏分辨率预设影响。奇数宽高使用 CPU 编码的 H.264 4:4:4，完整保留边缘。部分硬件播放器对这种格式的支持有限。
+
 ## 构建
 
 安装 Rust 的 MSVC 工具链、Visual Studio C++ 构建工具和 Windows SDK。在仓库根目录用 PowerShell 运行以下命令。
